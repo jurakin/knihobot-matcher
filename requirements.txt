@@ -1,0 +1,10 @@
+claude_agent_sdk
+anyio
+pydantic
+rich
+pillow
+python-dotenv
+polars
+aiohttp
+async_lru
+xlsxwriter
