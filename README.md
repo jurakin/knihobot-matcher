@@ -1,6 +1,6 @@
 # Knihobot Matcher
 
-Vyhľadáva knižné inzeráty na Bazoši, napáruje ich na matky v katalógu bookbot a vyberie tie, ktoré by bolo výhodné kúpiť do Excelu. Automaticky ráta s výkupnou cenou 80% - 1.19.
+Vyhľadáva knižné inzeráty na Bazoši, napáruje ich na matky v katalógu bookbot a vyberie tie, ktoré by bolo výhodné kúpiť do Excelu. Automaticky ráta s minimálnou výkupnou cenou pri 80% - 1.19 eur.
 
 # Spôsob fungovania v skratke
 
