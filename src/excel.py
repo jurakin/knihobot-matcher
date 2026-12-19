@@ -5,6 +5,7 @@ Each table is an Excel Table written by Polars. Formulas use plain cell addresse
 references like [@Cost]: those show #NAME? in LibreOffice and other spreadsheet apps.
 One row per book; a price group's Cost and Profit Min are on its first row only, so totals count each group once.
 Change "Buy" on a group's first row in Excel and the KPIs above the table (totals of the rows marked "yes") follow.
+Rows of a price group share a shade that alternates between groups; a green Buyback Min counts towards Profit Min.
 """
 
 import math
@@ -21,7 +22,12 @@ from .utils import Link
 
 MONEY = '#,##0.00 "€"'
 DATETIME = "yyyy-mm-dd hh:mm:ss"
+USD = '#,##0.00 "$"'
+DURATION = "[m]:ss"  # minutes:seconds of a fraction of a day
 TABLE_STYLE = "Table Style Medium 2"
+# Advert sheets shade whole groups instead of banding rows
+GROUPED_TABLE_STYLE = {"style": "Table Style Light 1", "banded_rows": False}
+GROUP_FILL = "#DDEBF7"
 NOTE_CHARS_PER_LINE = 180  # rough characters per line of the wrapped note across an advert sheet's table
 
 PALETTE = {  # name -> (fill, text)
@@ -46,8 +52,9 @@ BOOK_COLUMNS = [
     "Wanted",
     "Watchdog",
     "In Stock",
-    "Cost",
+    "Shop Price",
     "Buyback Min",
+    "Cost",
     "Profit Min",
     "Comment",
 ]
@@ -64,16 +71,21 @@ BOOK_SCHEMA = {
     "Wanted": pl.String,
     "Watchdog": pl.String,
     "In Stock": pl.Int64,
-    "Cost": pl.Float64,
+    "Shop Price": pl.Float64,
     "Buyback Min": pl.Float64,
+    "Cost": pl.Float64,
     "Profit Min": pl.Float64,
     "Comment": pl.String,
 }
+
+MONEY_WIDTH = 100  # px: wide enough for the KPI totals above the money columns
 
 OVERVIEW_COLUMNS = [
     "#",
     "Advert",
     "Strategy",
+    "Location",
+    "Days Listed",
     "Books",
     "Cost",
     "Buyback Min",
@@ -81,6 +93,8 @@ OVERVIEW_COLUMNS = [
     "ROI Min",
     "Bazos",
     "Generated",
+    "Claude Cost",
+    "Claude Time",
     "Note",
 ]
 
@@ -103,6 +117,7 @@ class Styles:
         self.kpi_int = workbook.add_format({"bold": True, "font_size": 14})
         self.kpi_text = workbook.add_format({"bold": True, "font_size": 14})
         self.money = workbook.add_format({"num_format": MONEY})
+        self.group_fill = workbook.add_format({"bg_color": GROUP_FILL})
         self.wrap = workbook.add_format({"text_wrap": True, "valign": "top"})
         self.struck = workbook.add_format({"font_strikeout": True, "font_color": "#A6A6A6"})
         self.colors = {
@@ -178,6 +193,7 @@ def book_record(advert_plan: AdvertPlan, row: Row) -> dict:
         "Wanted": "maybe" if book.wanted is None else yes_no(book.wanted),
         "Watchdog": yes_no(book.in_watchdog),
         "In Stock": book.in_stock_count,
+        "Shop Price": book.min_selling_price,
         "Buyback Min": book.min_buyback_discounted_price,
         "Comment": book.matched_book.comment,
     }
@@ -199,10 +215,26 @@ def write_advert_sheet(styles: Styles, sheet: Worksheet, table: str, advert_plan
     sheet.write_url(2, 0, advert.url, string=f"Advert: {advert.url}")
     sheet.write_url(3, 0, internal("Overview"), string="← Overview")
 
+    listed = (
+        "Listed: unknown"
+        if advert_plan.listed_at is None or advert_plan.days_listed is None
+        else f"Listed: {advert_plan.listed_at:%Y-%m-%d %H:%M} ({advert_plan.days_listed:.0f} days before generating)"
+    )
+    usage = advert_plan.claude_usage
+    claude = (
+        "Claude: unknown"
+        if usage is None
+        else f"Claude: {'?' if usage.cost_usd is None else f'{usage.cost_usd:.2f} $'}, "
+        f"{usage.duration_s:.0f} s, {usage.turns} turns"
+    )
     notes = [
         f"Generated: {advert_plan.generated_at:%Y-%m-%d %H:%M:%S}",
+        f"Location: {advert.locality} ({advert.zip_code})",
+        listed,
+        claude,
         f"Estimated count: {advert_plan.estimated_book_count}",
-        "Buyback = what the store pays at the 80 % discount price; Profit Min counts only wanted / watched books",
+        "Shop Price = what the store sells the book for; Buyback = what it pays at the 80 % discount price",
+        "Green Buyback Min = counted in Profit Min (wanted, watched, or fewer than 3 in stock)",
     ]
     for offset, note in enumerate(notes):
         sheet.write(4 + offset, 0, note)
@@ -259,8 +291,8 @@ def write_advert_sheet(styles: Styles, sheet: Worksheet, table: str, advert_plan
         worksheet=sheet,
         position=(header_row, 0),
         table_name=table,
-        table_style=TABLE_STYLE,
-        column_formats={("Cost", "Buyback Min", "Profit Min"): MONEY},
+        table_style=GROUPED_TABLE_STYLE,
+        column_formats={("Shop Price", "Buyback Min", "Cost", "Profit Min"): MONEY},
         conditional_formats={
             "Buy": [styles.equals("yes", "good")],
             "Sold": [styles.equals("yes", "neutral")],
@@ -278,9 +310,27 @@ def write_advert_sheet(styles: Styles, sheet: Worksheet, table: str, advert_plan
             ],
             "Profit Min": styles.sign(),
         },
-        column_widths={"Group": 45, "Title": 280, "Author": 170, "Comment": 420},
+        column_widths={
+            "Group": 45,
+            "Title": 280,
+            "Author": 170,
+            "Comment": 420,
+            "Shop Price": MONEY_WIDTH,
+            "Buyback Min": MONEY_WIDTH,
+            "Cost": MONEY_WIDTH,
+            "Profit Min": MONEY_WIDTH,
+        },
         autofit=True,
     )
+
+    # --- Books counted in the profit: Buyback Min in green ---------------------------------------
+    # A conditional format, not a cell format: those would lose to the group shade below.
+    for index, (_, _, book, _) in enumerate(rows, start=header_row + 1):
+        if book is not None and book.counted:
+            col = BOOK_COLUMNS.index("Buyback Min")
+            sheet.conditional_format(
+                index, col, index, col, {"type": "formula", "criteria": "=TRUE", "format": styles.colors["good"]}
+            )
 
     # --- Links (Polars writes plain text; replace those cells) ------------------------------
     for index, (_, _, book, _) in enumerate(rows, start=header_row + 1):
@@ -305,6 +355,16 @@ def write_advert_sheet(styles: Styles, sheet: Worksheet, table: str, advert_plan
             },
         )
 
+        # Added after the table's own conditional formats, so their colors win over the group shade
+        group_cell = f"${xl_col_to_name(BOOK_COLUMNS.index('Group'))}{first + 1}"
+        sheet.conditional_format(
+            first,
+            0,
+            last,
+            len(BOOK_COLUMNS) - 1,
+            {"type": "formula", "criteria": f"=ISODD({group_cell})", "format": styles.group_fill},
+        )
+
 
 def write_overview_sheet(styles: Styles, sheet: Worksheet, plans: Sequence[AdvertPlan], names: Sequence[str]):
     sheet.write(0, 0, "Profitable adverts", styles.title)
@@ -317,6 +377,8 @@ def write_overview_sheet(styles: Styles, sheet: Worksheet, plans: Sequence[Adver
                 "#": position,
                 "Advert": advert_plan.advert.title,
                 "Strategy": "everything" if advert_plan.take_all else "pick groups",
+                "Location": advert_plan.advert.locality,
+                "Days Listed": advert_plan.days_listed,
                 "Books": f"{sum(len(g.books) for g in advert_plan.to_buy)} / {sum(len(g.books) for g in advert_plan.unsold)}",
                 "Cost": advert_plan.cost,
                 "Buyback Min": advert_plan.buyback,
@@ -324,6 +386,8 @@ def write_overview_sheet(styles: Styles, sheet: Worksheet, plans: Sequence[Adver
                 "ROI Min": advert_plan.roi,
                 "Bazos": "open",
                 "Generated": advert_plan.generated_at,
+                "Claude Cost": advert_plan.claude_usage.cost_usd if advert_plan.claude_usage else None,
+                "Claude Time": advert_plan.claude_usage.duration_s / 86400 if advert_plan.claude_usage else None,
                 "Note": advert_plan.comment,
             }
             for position, advert_plan in enumerate(plans, start=1)
@@ -332,6 +396,8 @@ def write_overview_sheet(styles: Styles, sheet: Worksheet, plans: Sequence[Adver
             "#": pl.Int64,
             "Advert": pl.String,
             "Strategy": pl.String,
+            "Location": pl.String,
+            "Days Listed": pl.Float64,
             "Books": pl.String,
             "Cost": pl.Float64,
             "Buyback Min": pl.Float64,
@@ -339,6 +405,8 @@ def write_overview_sheet(styles: Styles, sheet: Worksheet, plans: Sequence[Adver
             "ROI Min": pl.Float64,
             "Bazos": pl.String,
             "Generated": pl.Datetime("us"),
+            "Claude Cost": pl.Float64,
+            "Claude Time": pl.Float64,  # in days: Excel's time unit
             "Note": pl.String,
         },
         orient="row",
@@ -353,15 +421,32 @@ def write_overview_sheet(styles: Styles, sheet: Worksheet, plans: Sequence[Adver
         column_formats={
             ("Cost", "Buyback Min", "Profit Min"): MONEY,
             "ROI Min": "0.0%",
+            "Days Listed": "0",
             "Generated": DATETIME,
+            "Claude Cost": USD,
+            "Claude Time": DURATION,
             "Note": styles.wrap,
         },
         conditional_formats={
             "Strategy": [styles.equals("everything", "good"), styles.equals("pick groups", "info")],
             "Profit Min": "data_bar",
         },
-        column_totals={"Cost": "sum", "Buyback Min": "sum", "Profit Min": "sum"},
-        column_widths={"#": 30, "Advert": 320, "Note": 480, "Cost": 100, "Generated": 130},  # TODO: check widths
+        column_totals={
+            "Cost": "sum",
+            "Buyback Min": "sum",
+            "Profit Min": "sum",
+            "Claude Cost": "sum",
+            "Claude Time": "sum",
+        },
+        column_widths={
+            "#": 30,
+            "Advert": 320,
+            "Note": 480,
+            "Cost": MONEY_WIDTH,
+            "Buyback Min": MONEY_WIDTH,
+            "Profit Min": MONEY_WIDTH,
+            "Generated": 130,
+        },
         autofit=True,
         freeze_panes=(header_row + 1, 2),
     )

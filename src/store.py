@@ -15,7 +15,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .bazos import BazosAdvert, BazosClient
+from .bazos import BazosClient
+from .bazos.types import BazosAdvertInfo
 from .consts import STORE_FILE
 from .plan import AdvertPlan
 
@@ -41,16 +42,15 @@ class Store(BaseModel):
     def __len__(self) -> int:
         return len(self.adverts)
 
-    def mark(self, advert: BazosAdvert, status: Status, *, note: str = "", plan: AdvertPlan | None = None):
-        """Records a processed advert. Adverts without a URL (built by hand) are ignored."""
-        if advert.url is None:
+    def mark(self, advert_info: BazosAdvertInfo, status: Status, *, note: str = "", plan: AdvertPlan | None = None):
+        if advert_info.url is None:
             return
 
-        self.adverts[advert.id] = SeenAdvert(
-            url=advert.url,
+        self.adverts[advert_info.id] = SeenAdvert(
+            url=advert_info.url,
             status=status,
             seen_at=datetime.now(),
-            title=advert.title,
+            title=advert_info.title,
             cost=plan.cost if plan else None,
             profit_min=plan.profit if plan else None,
             note=note,

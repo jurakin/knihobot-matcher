@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from functools import cached_property
+from urllib.parse import urljoin
 
 from pydantic import BaseModel
 from rich.markup import escape
@@ -9,7 +11,7 @@ from rich.table import Table
 from .adonis import AdonisClient
 from .adonis.types import AdonisDetailType
 from .bazos import BazosAdvert
-from .claude import ClaudeMatch, MatchedBook, MatchedPriceGroup
+from .claude import ClaudeMatch, ClaudeMatchWithUsage, ClaudeUsage, MatchedBook, MatchedPriceGroup
 from .consts import BOOKBOT_SERVER, MIN_ESTIMATED_COUNT_TO_TAKE, MIN_GROUP_PROFIT, MIN_PROFIT, console
 from .printing import MATCH_STYLES, link_cell, money, signed
 from .utils import Link
@@ -48,12 +50,23 @@ class MatchedBookWithData(BaseModel):
         return self.adonis_data.buyback.expectedPriceRange.min_buyback_discount_price
 
     @property
+    def min_selling_price(self) -> float | None:
+        """What the store sells the book for (for a concrete listing: its real price)."""
+        if self.adonis_data is None or self.adonis_data.buyback.expectedPriceRange is None:
+            return None
+
+        return self.adonis_data.buyback.expectedPriceRange.min_selling_price
+
+    @property
     def catalog_link(self) -> Link | None:
         catalog_id = self.matched_book.catalog_id
         if catalog_id is None:
             return None
 
-        return Link(f"{BOOKBOT_SERVER}m/{catalog_id}", str(catalog_id))
+        return Link(
+            urljoin(BOOKBOT_SERVER, f"/m/{catalog_id}"),
+            str(catalog_id),
+        )
 
     @property
     def title(self) -> str:
@@ -78,8 +91,14 @@ class MatchedBookWithData(BaseModel):
 
     @property
     def counted(self) -> bool:
-        """Whether the book's buyback counts towards the group's profit."""
-        return bool(self.wanted or self.in_watchdog)
+        """Whether the book's buyback counts towards the group's profit: wanted or watched, or fewer than 3 in stock."""
+        if self.min_buyback_discounted_price is None:
+            return False
+
+        if self.wanted or self.in_watchdog:
+            return True
+
+        return self.in_stock_count is not None and self.in_stock_count <= 2
 
     @property
     def in_stock_count(self) -> int | None:
@@ -101,23 +120,7 @@ class MatchedPriceGroupWithData(BaseModel):
         if self.is_sold:
             return 0
 
-        total_safe_profit = -(self.cost_eur or 0)
-
-        for book in self.books:
-            if book.adonis_data is None:
-                continue
-
-            buyback = book.adonis_data.buyback
-
-            if not buyback.wanted and not book.adonis_data.mother().is_in_watchdog():
-                continue
-
-            if buyback.expectedPriceRange is None:
-                continue
-
-            total_safe_profit += buyback.expectedPriceRange.min_buyback_discount_price
-
-        return total_safe_profit
+        return sum(book.min_buyback_discounted_price or 0 for book in self.books if book.counted) - (self.cost_eur or 0)
 
     @property
     def buy(self) -> bool:
@@ -155,6 +158,7 @@ class AdvertPlan(BaseModel):
     is_interesting: bool
     estimated_book_count: int
     groups: list[MatchedPriceGroupWithData]
+    claude_usage: ClaudeUsage | None = None  # what matching the advert cost
 
     @classmethod
     async def from_advert_and_claude_match(
@@ -182,7 +186,24 @@ class AdvertPlan(BaseModel):
             is_interesting=claude_match.is_interesting,
             estimated_book_count=claude_match.estimated_book_count,
             groups=groups,
+            claude_usage=claude_match.usage if isinstance(claude_match, ClaudeMatchWithUsage) else None,
         )
+
+    @property
+    def listed_at(self) -> datetime | None:
+        """When the advert was posted (Bazos: "Sat, 07 Nov 2026 11:56:53 +0100"), in local time."""
+        try:
+            return parsedate_to_datetime(self.advert.from_).astimezone().replace(tzinfo=None)
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def days_listed(self) -> float | None:
+        """How long the advert had been online when the plan was made."""
+        if self.listed_at is None:
+            return None
+
+        return (self.generated_at - self.listed_at).total_seconds() / 86400
 
     @property
     def take_all(self) -> bool:

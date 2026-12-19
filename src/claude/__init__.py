@@ -35,10 +35,12 @@ Ak je inzerát zaujímavý:
      s match = "none" a v comment napíš, že neboli vyhľadané.
 
 4. Cena:
-   - Ceny v popise a na fotkách majú prednosť pred cenou v parametroch inzerátu.
-   - Kniha s vlastnou cenou je samostatná skupina s touto cenou.
-   - Knihy, ktoré predajca predáva len spolu, sú jedna skupina so spoločnou cenou.
-   - Ak predajca ponúka okrem jednotlivých cien za niektoré / všetky aj cenu so zľavou, knihy daj do skupiny so zľavnenou cenou.
+   - Ceny v popise a na fotkách majú prednosť pred cenou v parametroch inzerátu. Kniha s vlastnou cenou
+     je samostatná skupina. Knihy, ktoré predajca predáva len spolu alebo so zľavou za viac kusov,
+     sú jedna skupina so spoločnou (zľavnenou) cenou.
+   - Cena len v parametroch inzerátu je pri viacerých knihách často cena za kus alebo symbolická
+     cena, nie cena za všetko. Za cenu za všetky knihy spolu ju považuj, len ak to inzerát jasne hovorí
+   ("spolu", "za všetky", "komplet", "len vcelku"); inak je každá kniha samostatná skupina s touto cenou.
    - 0 = zadarmo / za odvoz, null = cena sa nedá určiť.
 
 5. Každú knihu sa pokús nájsť v katalógu:
@@ -53,8 +55,7 @@ Ak je inzerát zaujímavý:
 
 ADVERT_PROMPT = """Inzerát:
 {title}
-Cena: {price}
-Počet videní: {views}
+Cena: {price} ({price_type})
 
 {description}
 """
@@ -91,6 +92,24 @@ class ClaudeMatch(BaseModel):
     is_interesting: bool = Field(description="Podľa kritérií z úlohy 1")
     estimated_book_count: int = Field(ge=0, description="Počet predávaných fyzických kníh bez predanýc")
     groups: list[MatchedPriceGroup]
+
+
+class ClaudeUsage(BaseModel):
+    """What one Claude run cost."""
+
+    cost_usd: float | None
+    duration_s: float  # wall time of the whole run
+    turns: int
+
+    @classmethod
+    def from_result(cls, result: ResultMessage) -> "ClaudeUsage":
+        return cls(cost_usd=result.total_cost_usd, duration_s=result.duration_ms / 1000, turns=result.num_turns)
+
+
+class ClaudeMatchWithUsage(ClaudeMatch):
+    """ClaudeMatch + what it cost. Separate class: ClaudeMatch's JSON schema is the output format Claude fills in."""
+
+    usage: ClaudeUsage
 
 
 def prompt_image(data: bytes, media_type: str) -> dict:
@@ -141,7 +160,7 @@ class ClaudeClient:
                 ADVERT_PROMPT.format(
                     title=advert.title,
                     price=advert.price_formatted,
-                    views=advert.views,
+                    price_type=advert.price_type,
                     description=advert.description,
                 )
             )
@@ -153,7 +172,7 @@ class ClaudeClient:
 
         return content
 
-    async def match_advert_to_catalog(self, advert: BazosAdvert, image_max_size: int = 768) -> ClaudeMatch:
+    async def match_advert_to_catalog(self, advert: BazosAdvert, image_max_size: int = 768) -> ClaudeMatchWithUsage:
         # Built before query(): an error raised inside the prompt stream is swallowed by the SDK
         # and only shows up as "no result message".
         content = await self._advert_content(advert, image_max_size)
@@ -186,4 +205,5 @@ class ClaudeClient:
         if result.is_error or result.structured_output is None:
             raise RuntimeError(f"Claude: {(result.subtype, result.result)}")
 
-        return ClaudeMatch.model_validate(result.structured_output)  # already parsed JSON (a dict)
+        match = ClaudeMatch.model_validate(result.structured_output)  # already parsed JSON (a dict)
+        return ClaudeMatchWithUsage(**match.model_dump(), usage=ClaudeUsage.from_result(result))

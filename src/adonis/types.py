@@ -70,9 +70,8 @@ class AdonisImage(BaseModel):
 
 class AdonisBuyBackPriceRange(BaseModel):
     currency: str
-    # normal buyback price
-    min: float | int
-    max: float | int
+    min: float | int = Field(description=r"normal 60% buyback min price")
+    max: float | int = Field(description=r"normal 60% buyback max price")
 
     @property
     def min_selling_price(self):

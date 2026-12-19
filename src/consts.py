@@ -3,7 +3,6 @@ from rich.console import Console
 console = Console()
 
 BOOKBOT_SERVER = "https://bookbot.sk/"
-BOOKBOT_EMAIL = "info@bookbot.sk"
 
 STORE_FILE = "store.json"
 

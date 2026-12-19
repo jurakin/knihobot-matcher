@@ -26,7 +26,7 @@ class BazosClient:
         zip_code: str | None = None,
         distance: int | None = None,
         sort: Literal["date", "price_asc", "price_desc"] = "date",
-        section: str = "KN",
+        section: str = "KN",  # books
     ):
         offset = 0
         limit = 100
