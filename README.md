@@ -56,3 +56,11 @@ Napríklad takto môže vyzerať priebeh programu. Ukážka je na jednom konkré
 
 Takto vyzerá výsledný Excel report na tento konkrétny inzerát:
 ![An example excel report](./examples/excel_report.png)
+
+# Sales Export
+
+Keď je knižiek vo výkupe veľa, celkom sa hodí urobiť prehľadnú tabuľku. 
+
+Po spustení `adonis_sales_export.js` v konzole na slovenskom bookbot účte sa predané knižky exportujú do CSV, ktorý sa dá potom importovať do Google Sheets.
+
+![An example Google Sheets dashboard](./examples/dashboard.png)
